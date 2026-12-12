@@ -8,6 +8,58 @@ use Milewski\ECS\Tests\Support\EcsTestCase;
 
 final class MultilineNamedArgumentsFixerTest extends EcsTestCase
 {
+    public function test_container_repository_calls_in_global_functions_use_all_declared_names(): void
+    {
+        $header = <<<'PHP'
+        <?php
+
+        declare(strict_types = 1);
+
+        use function Milewski\ECS\Tests\Support\complex_return_app as app;
+
+        use Milewski\ECS\Tests\Support\ReflectionAnnouncementRepository as AnnouncementRepository;
+
+        function mark_done_team_update(OAuthUser $author, AnnouncementKind $kind): Announcement
+        {
+
+        PHP;
+
+        $input = $header . <<<'PHP'
+            return app(AnnouncementRepository::class)->create(
+                $author,
+                'CRM Managers',
+                $kind,
+                'New refund rules',
+                'Refunds now need a manager.',
+                [],
+                [],
+                null,
+                null,
+            );
+        }
+
+        PHP;
+
+        $expected = $header . <<<'PHP'
+            return app(AnnouncementRepository::class)->create(
+                author: $author,
+                audience: 'CRM Managers',
+                kind: $kind,
+                title: 'New refund rules',
+                body: 'Refunds now need a manager.',
+                userIds: [],
+                teamIds: [],
+                startsAt: null,
+                endsAt: null,
+            );
+        }
+
+        PHP;
+
+        $this->assertCodeIsFixedTo($input, $expected);
+        $this->assertCodeIsFixedTo($expected, $expected);
+    }
+
     public function test_supplier_trait_calls_receive_named_arguments_in_the_default_preset(): void
     {
         $input = <<<'PHP'
