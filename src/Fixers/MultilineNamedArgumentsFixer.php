@@ -1996,42 +1996,32 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
      */
     private function resolveClassConstantArgument(Tokens $tokens, array $argument, ?int $classIndex): ?string
     {
-        $className = $tokens->getNextMeaningfulToken($argument[ 'start' ] - 1);
+        $classConstant = $tokens->getPrevMeaningfulToken($argument[ 'end' ] + 1);
 
-        if ($className === null || $className > $argument[ 'end' ]) {
+        if ($tokens[ $classConstant ]->isGivenKind(CT::T_CLASS_CONSTANT) === false) {
             return null;
         }
 
-        $separator = $tokens->getNextMeaningfulToken($className);
+        $staticOperator = $tokens->getPrevMeaningfulToken($classConstant);
+        $className = $tokens->getPrevMeaningfulToken($staticOperator);
 
-        if ($separator !== null && $tokens[ $separator ]->getContent() === ':') {
-            $className = $tokens->getNextMeaningfulToken($separator);
-        }
-
-        if ($className === null
-            || $className > $argument[ 'end' ]
-            || $this->isNameToken($tokens[ $className ]) === false) {
-            return null;
-        }
-
-        $staticOperator = $tokens->getNextMeaningfulToken($className);
-        $classConstant = $staticOperator === null ? null : $tokens->getNextMeaningfulToken($staticOperator);
-
-        if ($staticOperator === null
-            || $classConstant === null
-            || $classConstant > $argument[ 'end' ]
-            || $tokens[ $staticOperator ]->isGivenKind(T_DOUBLE_COLON) === false
-            || $tokens[ $classConstant ]->isGivenKind(CT::T_CLASS_CONSTANT) === false) {
-            return null;
-        }
-
-        $afterClassConstant = $tokens->getNextMeaningfulToken($classConstant);
-
-        if ($afterClassConstant !== null && $afterClassConstant <= $argument[ 'end' ]) {
+        if ($this->isNameToken($tokens[ $className ]) === false) {
             return null;
         }
 
         $classReference = $this->readQualifiedNameEndingAt($tokens, $className);
+        $start = $tokens->getNextMeaningfulToken($argument[ 'start' ] - 1);
+
+        if ($tokens[ $start ]->isGivenKind(CT::T_NAMED_ARGUMENT_NAME)) {
+
+            $colon = $tokens->getNextMeaningfulToken($start);
+            $start = $tokens->getNextMeaningfulToken($colon);
+
+        }
+
+        if ($classReference[ 'start' ] !== $start) {
+            return null;
+        }
 
         return $this->resolveClassReference($classReference[ 'name' ], $className, $classIndex);
     }
@@ -2558,13 +2548,17 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
 
             if ($localReturnType !== null) {
 
-                return $localReturnType[ 'type' ] === null
-                    ? null
-                    : $this->resolveClassReference(
-                        identifier: $localReturnType[ 'type' ],
-                        position: $localReturnType[ 'position' ],
-                        classIndex: null,
-                    );
+                $type = $localReturnType[ 'type' ];
+
+                if ($type === null) {
+                    return null;
+                }
+
+                if ($this->isBuiltinType($type)) {
+                    return null;
+                }
+
+                return $this->resolveClassIdentifier($type, $localReturnType[ 'position' ]);
 
             }
 
@@ -3311,7 +3305,27 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
 
         }
 
-        if (in_array($normalizedType, [
+        return $this->resolveDocumentedClassName($type, $declaringClass->getNamespaceName());
+    }
+
+    private function resolveDocumentedClassName(string $type, string $namespace): ?string
+    {
+        if ($this->isBuiltinType($type)) {
+            return null;
+        }
+
+        if (\preg_match('/[^a-zA-Z0-9_\\\\\x80-\xff]/', $type) === 1) {
+            return null;
+        }
+
+        return \str_starts_with($type, '\\')
+            ? \ltrim($type, '\\')
+            : $this->qualifyName($namespace, $type);
+    }
+
+    private function isBuiltinType(string $type): bool
+    {
+        return \in_array(\strtolower($type), [
             'array',
             'bool',
             'callable',
@@ -3326,17 +3340,7 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
             'string',
             'true',
             'void',
-        ], true)) {
-            return null;
-        }
-
-        if (preg_match('/[^a-zA-Z0-9_\\\\]/', $type)) {
-            return null;
-        }
-
-        return str_starts_with($type, '\\')
-            ? ltrim($type, '\\')
-            : $this->qualifyName($declaringClass->getNamespaceName(), $type);
+        ], true);
     }
 
     /**
@@ -3406,23 +3410,14 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
                 return null;
             }
 
-            $docComment = $function->getDocComment();
-
-            if ($docComment === false
-                || preg_match('/@return\s+([^\s]+)/', $docComment, $matches) !== 1) {
+            if (preg_match('/@return\s+([^\s]+)/', (string) $function->getDocComment(), $matches) !== 1) {
                 return null;
             }
 
-            $type = ltrim(trim($matches[ 1 ]), '?');
+            $type = ltrim($matches[ 1 ], '?');
             $type = preg_replace('/<.*>$/', '', $type) ?? $type;
 
-            if (str_contains($type, '|') || str_contains($type, '&')) {
-                return null;
-            }
-
-            return str_starts_with($type, '\\')
-                ? ltrim($type, '\\')
-                : $this->qualifyName($function->getNamespaceName(), $type);
+            return $this->resolveDocumentedClassName($type, $function->getNamespaceName());
 
         } catch (Throwable) {
 
@@ -3540,14 +3535,16 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
     {
         $start = $end;
 
-        while ($start >= 2
-            && $tokens[ $start - 1 ]->isGivenKind(T_NS_SEPARATOR)
-            && $tokens[ $start - 2 ]->isGivenKind([ T_STRING, T_NAMESPACE ])) {
-            $start -= 2;
-        }
+        while ($start >= 2 && $tokens[ $start - 1 ]->isGivenKind(T_NS_SEPARATOR)) {
 
-        if ($start > 0 && $tokens[ $start - 1 ]->isGivenKind(T_NS_SEPARATOR)) {
             $start--;
+
+            if ($tokens[ $start - 1 ]->isGivenKind([ T_STRING, T_NAMESPACE, CT::T_NAMESPACE_OPERATOR ]) === false) {
+                break;
+            }
+
+            $start--;
+
         }
 
         $name = '';

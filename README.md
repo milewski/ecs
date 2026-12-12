@@ -82,6 +82,8 @@ Nested calls measure their own name and arguments with the current indentation f
 
 Parameter names resolve through imported and nested traits, with class methods taking precedence over traits and traits over parent methods. Unknown or conflicting traits and unresolved trait adaptations keep calls positional. Inherited PHPDoc mixins also resolve imported class aliases, including Laravel MCP server testing calls such as `MetaAdsServer::tool(tool: ..., arguments: ...)`.
 
+For calls such as `app(AnnouncementRepository::class)->create(...)`, the fixer reads the parameter names from `AnnouncementRepository::create()` even when the helper has a conditional PHPDoc return type. A concrete return class takes precedence. When the fixer needs to infer the class from the arguments, it requires a single, unambiguous `::class` reference.
+
 Registered closure macros use their declared parameter names. Livewire form assertions also resolve the installed Filament form mixins without booting the application or executing their factories. For example, a two-argument `assertFormFieldExists(...)` call uses `key:` and `form:`; Filament accepts a callback in that second position. Conditional factories and unknown macro signatures remain positional.
 
 ## Array layout

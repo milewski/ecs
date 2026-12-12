@@ -151,6 +151,55 @@ final class MultilineNamedArgumentsFixerTest extends FixerTestCase
         $this->assertSame($expected, $this->fix($expected));
     }
 
+    #[DataProvider('provideClassStringReceivers')]
+    public function test_class_string_receivers_use_only_unambiguous_parameter_names(string $receiver, bool $resolved): void
+    {
+        $header = <<<'PHP'
+        <?php
+        namespace Milewski\ECS\Tests;
+        use Milewski\ECS\Tests\Support as Services;
+        use Milewski\ECS\Tests\Support\ReflectionRecordManager as Manager;
+        use function Milewski\ECS\Tests\Support\complex_return_app as app;
+        use function Milewski\ECS\Tests\Support\record_manager_for;
+        use function Milewski\ECS\Tests\Support\resolve_object;
+        use function Milewski\ECS\Tests\Support\resolve_service;
+
+        function local_app(string $class): mixed { return new $class(); }
+        function local_resolve(string $class): ?object { return new $class(); }
+        function local_manager(string $model): Manager { return new Manager(); }
+
+        PHP;
+
+        $input = $header . $receiver . "->update(\n    \$item,\n    \$changes,\n);";
+        $expected = $resolved
+            ? $header . $receiver . "->update(\n    record: \$item,\n    data: \$changes,\n);"
+            : $input;
+
+        $this->assertSame($expected, $this->fix($input));
+        $this->assertSame($expected, $this->fix($expected));
+    }
+
+    public static function provideClassStringReceivers(): array
+    {
+        return [
+            'imported class' => [ 'app(Manager::class)', true ],
+            'named argument with namespace alias' => [ 'app(abstract: Services\ReflectionRecordManager::class)', true ],
+            'fully qualified class' => [ 'app(\Milewski\ECS\Tests\Support\ReflectionRecordManager::class)', true ],
+            'namespace relative class' => [ 'app(namespace\Support\ReflectionRecordManager::class)', true ],
+            'local mixed return' => [ 'local_app(Manager::class)', true ],
+            'local nullable object return' => [ 'local_resolve(Manager::class)', true ],
+            'concrete native return takes precedence' => [ 'local_manager(OtherModel::class)', true ],
+            'concrete PHPDoc return takes precedence' => [ 'record_manager_for(OtherModel::class)', true ],
+            'PHPDoc object return' => [ 'resolve_object(Manager::class)', true ],
+            'helper without a return tag' => [ 'resolve_service(Manager::class)', true ],
+            'dynamic class name' => [ 'app($manager::class)', false ],
+            'conditional class name' => [ 'app($choice ?? Manager::class)', false ],
+            'class constant inside an expression' => [ "app(Manager::class . 'Suffix')", false ],
+            'multiple class names' => [ 'select_factory(Manager::class, OtherManager::class)', false ],
+            'unknown class' => [ 'app(UnknownManager::class)', false ],
+        ];
+    }
+
     public function test_resolved_function_arguments_are_named_after_wrapping(): void
     {
         $declaration = "<?php\nfunction combine(string \$first, string \$second): void {}\n";
