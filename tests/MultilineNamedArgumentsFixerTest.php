@@ -376,6 +376,44 @@ final class MultilineNamedArgumentsFixerTest extends EcsTestCase
         );
     }
 
+    public function test_nested_multiline_calls_to_captured_closures_use_their_declared_names(): void
+    {
+        $input = <<<'PHP'
+        <?php
+
+        declare(strict_types = 1);
+
+        $makeEvent = static fn (string $eventType, array $object): array => [
+            'type' => $eventType,
+            'data' => [ 'object' => $object ],
+        ];
+
+        test('an invoice event is normalized', function () use ($makeEvent): void {
+
+            $event = $this->processor->process('billing', $makeEvent(
+                'invoice.paid',
+                [
+                    'id' => 'invoice_123',
+                    'items' => [ [ 'amount' => 1000 ] ],
+                ],
+            ));
+
+            $this->assertSame('invoice.paid', $event[ 'type' ]);
+
+        });
+
+        PHP;
+
+        $expected = str_replace(
+            [ "        'invoice.paid',", "        [\n            'id'" ],
+            [ "        eventType: 'invoice.paid',", "        object: [\n            'id'" ],
+            $input,
+        );
+
+        $this->assertCodeIsFixedTo($input, $expected);
+        $this->assertCodeIsFixedTo($expected, $expected);
+    }
+
     public function test_typed_arrow_parameters_resolve_nested_method_arguments(): void
     {
         $fixtureDirectory = __DIR__ . '/Fixtures/MultilineNamedArgumentsFixer';

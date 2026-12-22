@@ -210,6 +210,81 @@ final class MultilineNamedArgumentsFixerTest extends FixerTestCase
         $this->assertSame($expected, $this->fix($expected, 40));
     }
 
+    public function test_multiline_calls_to_local_anonymous_functions_use_their_declared_names(): void
+    {
+        $input = <<<'PHP'
+        <?php
+        $makeEvent = function (string $eventType, array $object): array { return $object; };
+        $makeEvent('invoice.paid', []);
+        $makeEvent(
+            'invoice.paid',
+            [],
+        );
+        PHP;
+
+        $expected = str_replace(
+            [ "    'invoice.paid',", '    [],' ],
+            [ "    eventType: 'invoice.paid',", '    object: [],' ],
+            $input,
+        );
+
+        $this->assertSame($expected, $this->fix($input));
+    }
+
+    public function test_an_arrow_function_can_call_a_closure_captured_by_value(): void
+    {
+        $input = <<<'PHP'
+        <?php
+        $makeEvent = static fn (string $eventType, array $object): array => $object;
+        $callback = static fn (): array => $makeEvent(
+            'invoice.paid',
+            [],
+        );
+        PHP;
+
+        $expected = str_replace(
+            [ "    'invoice.paid',", '    [],' ],
+            [ "    eventType: 'invoice.paid',", '    object: [],' ],
+            $input,
+        );
+
+        $this->assertSame($expected, $this->fix($input));
+    }
+
+    #[DataProvider('provideUnresolvedClosureCalls')]
+    public function test_closure_calls_without_a_resolved_signature_keep_positional_arguments(string $prefix, string $suffix = ';'): void
+    {
+        $declaration = <<<'PHP'
+        <?php
+        $makeEvent = static fn (string $eventType, array $object): array => $object;
+
+        PHP;
+
+        $call = <<<'PHP'
+        $makeEvent(
+            'invoice.paid',
+            [],
+        )
+        PHP;
+
+        $input = $declaration . $prefix . $call . $suffix;
+
+        $this->assertSame($input, $this->fix($input));
+    }
+
+    public static function provideUnresolvedClosureCalls(): array
+    {
+        return [
+            'variable shadowed by an arrow parameter' => [ '$callback = fn (Closure $makeEvent): array => ' ],
+            'reference capture' => [ '$callback = function () use (&$makeEvent): array { return ', '; };' ],
+            'conditional reassignment' => [ 'if ($replace) { $makeEvent = anotherFactory(); }' . "\n" ],
+            'assignment from a factory' => [ '$makeEvent = anotherFactory();' . "\n" ],
+            'assignment in a foreach' => [ 'foreach ($factories as $makeEvent) { ', '; }' ],
+            'variable passed to a function that may change it' => [ 'replaceFactory($makeEvent);' . "\n" ],
+            'variadic closure' => [ '$makeEvent = static fn (mixed ...$values): array => $values;' . "\n" ],
+        ];
+    }
+
     public function test_variadic_calls_are_wrapped_without_changing_argument_binding(): void
     {
         $declaration = "<?php\nfunction combine(string ...\$values): array { return \$values; }\n";

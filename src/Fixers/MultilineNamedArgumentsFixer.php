@@ -84,11 +84,6 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
     private array $callableScopes = [];
 
     /**
-     * @var list<array{start: int, end: int, openParenthesis: int, closeParenthesis: int}>
-     */
-    private array $parameterScopes = [];
-
-    /**
      * @var list<array{start: int, end: int}>
      */
     private array $curlyScopes = [];
@@ -601,14 +596,13 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
         $this->classes = $this->collectClassScopes($tokens);
         $this->functions = [];
         $this->functionReturnTypes = [];
-        $this->callableScopes = $this->collectCallableScopes($tokens);
-        $this->parameterScopes = [
-            ...$this->callableScopes,
+        $this->callableScopes = [
+            ...$this->collectCallableScopes($tokens),
             ...$this->collectArrowFunctionScopes($tokens),
         ];
 
         usort(
-            array: $this->parameterScopes,
+            array: $this->callableScopes,
             callback: static fn (array $left, array $right): int => $left[ 'start' ] <=> $right[ 'start' ],
         );
 
@@ -1568,6 +1562,12 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
 
         if ($tokens[ $nameIndex ]->isGivenKind(T_VARIABLE)) {
 
+            $parameters = $this->resolveClosureCallParameters($tokens, $nameIndex);
+
+            if ($parameters !== null) {
+                return $parameters;
+            }
+
             $className = $this->resolveReceiverClass(
                 tokens: $tokens,
                 receiver: $nameIndex,
@@ -1651,6 +1651,73 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
         }
 
         return $this->resolveFunction($name, $openParenthesis);
+    }
+
+    /**
+     * @return list<array{name: string, variadic: bool}>|null
+     */
+    private function resolveClosureCallParameters(Tokens $tokens, int $variableIndex): ?array
+    {
+        $beforeVariable = $tokens->getPrevMeaningfulToken($variableIndex);
+
+        if ($beforeVariable !== null && $tokens[ $beforeVariable ]->equalsAny([
+            '$',
+            [ T_OBJECT_OPERATOR ],
+            [ T_NULLSAFE_OBJECT_OPERATOR ],
+            [ T_DOUBLE_COLON ],
+            [ T_NEW ],
+        ])) {
+            return null;
+        }
+
+        $assignment = $this->findLocalVariableAssignment(
+            tokens: $tokens,
+            position: $variableIndex,
+            variable: $tokens[ $variableIndex ]->getContent(),
+            requireUnmodifiedValue: true,
+        );
+
+        $operator = $assignment[ 'operator' ] ?? null;
+
+        if ($operator === null) {
+            return null;
+        }
+
+        $assignedVariable = $tokens->getPrevMeaningfulToken($operator);
+        $beforeAssignment = $tokens->getPrevMeaningfulToken($assignedVariable);
+
+        if ($beforeAssignment !== null && $tokens[ $beforeAssignment ]->equalsAny([ ';', '{', '}', [ T_OPEN_TAG ] ]) === false) {
+            return null;
+        }
+
+        $declaration = $tokens->getNextMeaningfulToken($operator);
+
+        if ($tokens[ $declaration ]->isGivenKind(T_STATIC)) {
+            $declaration = $tokens->getNextMeaningfulToken($declaration);
+        }
+
+        if ($tokens[ $declaration ]->isGivenKind([ T_FUNCTION, T_FN ]) === false) {
+            return null;
+        }
+
+        $openParenthesis = $tokens->getNextTokenOfKind($declaration, [ '(' ]);
+        $closeParenthesis = $tokens->findBlockEnd(Tokens::BLOCK_TYPE_PARENTHESIS_BRACE, $openParenthesis);
+        $bodyStart = $tokens->getNextTokenOfKind($closeParenthesis, [ '{', [ T_DOUBLE_ARROW ] ]);
+        $bodyEnd = $tokens[ $declaration ]->isGivenKind(T_FN)
+            ? $this->findArrowFunctionEnd($tokens, $bodyStart)
+            : $tokens->findBlockEnd(Tokens::BLOCK_TYPE_CURLY_BRACE, $bodyStart);
+
+        if ($bodyEnd === null || $bodyEnd >= $assignment[ 'boundary' ]) {
+            return null;
+        }
+
+        $afterBody = $tokens->getNextMeaningfulToken($bodyEnd);
+
+        if ($afterBody === null || $tokens[ $afterBody ]->equalsAny([ ';', [ T_CLOSE_TAG ] ]) === false) {
+            return null;
+        }
+
+        return $this->readDeclaredParameters($tokens, $openParenthesis, $closeParenthesis);
     }
 
     /**
@@ -2031,8 +2098,41 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
      */
     private function resolveLocalVariableClass(Tokens $tokens, int $variableIndex, ?int $classIndex): array
     {
-        $scopeIndex = $this->findContainingCallableScope($variableIndex);
-        $contextIndex = $this->findNamespaceContext($variableIndex);
+        $assignment = $this->findLocalVariableAssignment($tokens, $variableIndex, $tokens[ $variableIndex ]->getContent());
+        $operator = $assignment[ 'operator' ] ?? null;
+
+        if ($operator === null) {
+            return [ 'found' => $assignment !== null, 'class' => null ];
+        }
+
+        $expressionEnd = $this->findAssignmentExpressionEnd(
+            tokens: $tokens,
+            assignmentOperator: $operator,
+            boundary: $assignment[ 'boundary' ],
+        );
+
+        if ($expressionEnd === null) {
+            return [ 'found' => true, 'class' => null ];
+        }
+
+        return [
+            'found' => true,
+            'class' => $this->resolveReceiverClass(
+                tokens: $tokens,
+                receiver: $expressionEnd,
+                position: $tokens->getPrevMeaningfulToken($operator),
+                classIndex: $classIndex,
+            ),
+        ];
+    }
+
+    /**
+     * @return array{operator: int|null, boundary: int}|null
+     */
+    private function findLocalVariableAssignment(Tokens $tokens, int $position, string $variable, bool $requireUnmodifiedValue = false): ?array
+    {
+        $scopeIndex = $this->findContainingCallableScope($position);
+        $contextIndex = $this->findNamespaceContext($position);
         $scopeStart = $contextIndex === null
             ? -1
             : $this->namespaceContexts[ $contextIndex ][ 'start' ] - 1;
@@ -2041,10 +2141,9 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
             $scopeStart = $this->callableScopes[ $scopeIndex ][ 'start' ];
         }
 
-        $useBlock = $this->findContainingCurlyBlock($variableIndex);
-        $variable = $tokens[ $variableIndex ]->getContent();
+        $useBlock = $this->findContainingCurlyBlock($position);
 
-        for ($index = $variableIndex - 1; $index > $scopeStart; $index--) {
+        for ($index = $position - 1; $index > $scopeStart; $index--) {
 
             if ($tokens[ $index ]->isGivenKind(T_VARIABLE) === false
                 || $tokens[ $index ]->getContent() !== $variable
@@ -2054,54 +2153,81 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
 
             $operator = $tokens->getNextMeaningfulToken($index);
 
-            if ($operator === null || $tokens[ $operator ]->getContent() !== '=') {
+            if ($operator === null) {
                 continue;
+            }
+
+            if ($tokens[ $operator ]->equals('=') === false) {
+
+                if ($requireUnmodifiedValue && $this->isClosureRead($tokens, $index, $operator) === false) {
+                    return [ 'operator' => null, 'boundary' => $position ];
+                }
+
+                continue;
+
             }
 
             $assignmentBlock = $this->findContainingCurlyBlock($index);
 
             if (($assignmentBlock !== $useBlock && $assignmentBlock !== null
-                    && $tokens->findBlockEnd(Tokens::BLOCK_TYPE_CURLY_BRACE, $assignmentBlock) < $variableIndex)
+                    && $tokens->findBlockEnd(Tokens::BLOCK_TYPE_CURLY_BRACE, $assignmentBlock) < $position)
                 || $this->isConditionalAssignment($tokens, $index)) {
-                return [ 'found' => true, 'class' => null ];
+                return [ 'operator' => null, 'boundary' => $position ];
             }
 
-            $expressionEnd = $this->findAssignmentExpressionEnd(
-                tokens: $tokens,
-                assignmentOperator: $operator,
-                boundary: $variableIndex,
-            );
-
-            if ($expressionEnd === null) {
-                return [ 'found' => true, 'class' => null ];
-            }
-
-            return [
-                'found' => true,
-                'class' => $this->resolveReceiverClass(
-                    tokens: $tokens,
-                    receiver: $expressionEnd,
-                    position: $index,
-                    classIndex: $classIndex,
-                ),
-            ];
+            return [ 'operator' => $operator, 'boundary' => $position ];
 
         }
 
         if ($scopeIndex === null) {
-            return [ 'found' => false, 'class' => null ];
+            return null;
         }
 
-        $capture = $this->findClosureCapture($tokens, $scopeIndex, $variable);
+        $capture = $this->findClosureCapture($tokens, $scopeIndex, $variable, allowReferenceCapture: $requireUnmodifiedValue === false);
 
         return $capture === null
-            ? [ 'found' => false, 'class' => null ]
-            : $this->resolveLocalVariableClass($tokens, $capture, $classIndex);
+            ? null
+            : $this->findLocalVariableAssignment($tokens, $capture, $variable, $requireUnmodifiedValue);
     }
 
-    private function findClosureCapture(Tokens $tokens, int $scopeIndex, string $variable): ?int
+    private function isClosureRead(Tokens $tokens, int $variable, int $next): bool
+    {
+        if ($tokens[ $next ]->equals('(')) {
+            return true;
+        }
+
+        $beforeVariable = $tokens->getPrevMeaningfulToken($variable);
+
+        if ($beforeVariable === null || $tokens[ $beforeVariable ]->equalsAny([ '(', ',' ]) === false) {
+            return false;
+        }
+
+        $openParenthesis = $tokens->getPrevTokenOfKind($variable, [ '(' ]);
+        $beforeParenthesis = $openParenthesis === null ? null : $tokens->getPrevMeaningfulToken($openParenthesis);
+
+        if ($beforeParenthesis === null || $tokens[ $beforeParenthesis ]->isGivenKind(CT::T_USE_LAMBDA) === false) {
+            return false;
+        }
+
+        return $tokens->findBlockEnd(Tokens::BLOCK_TYPE_PARENTHESIS_BRACE, $openParenthesis) > $variable;
+    }
+
+    private function findClosureCapture(Tokens $tokens, int $scopeIndex, string $variable, bool $allowReferenceCapture): ?int
     {
         $scope = $this->callableScopes[ $scopeIndex ];
+
+        if ($tokens[ $scope[ 'start' ] ]->isGivenKind(T_DOUBLE_ARROW)) {
+
+            $parameters = $this->readDeclaredParameters($tokens, $scope[ 'openParenthesis' ], $scope[ 'closeParenthesis' ]);
+
+            if (in_array(ltrim($variable, '$'), array_column($parameters, 'name'), true)) {
+                return null;
+            }
+
+            return $scope[ 'openParenthesis' ];
+
+        }
+
         $useIndex = $tokens->getNextMeaningfulToken($scope[ 'closeParenthesis' ]);
 
         if ($useIndex === null
@@ -2124,7 +2250,13 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
 
             if ($tokens[ $index ]->isGivenKind(T_VARIABLE)
                 && $tokens[ $index ]->getContent() === $variable) {
+
+                if ($allowReferenceCapture === false && $tokens[ $tokens->getPrevMeaningfulToken($index) ]->equals('&')) {
+                    return null;
+                }
+
                 return $index;
+
             }
 
         }
@@ -2267,9 +2399,9 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
 
     private function resolveSourceParameterClass(Tokens $tokens, int $position, string $variable, ?int $classIndex): ?string
     {
-        for ($scopeIndex = count($this->parameterScopes) - 1; $scopeIndex >= 0; $scopeIndex--) {
+        for ($scopeIndex = count($this->callableScopes) - 1; $scopeIndex >= 0; $scopeIndex--) {
 
-            $scope = $this->parameterScopes[ $scopeIndex ];
+            $scope = $this->callableScopes[ $scopeIndex ];
 
             if ($position < $scope[ 'start' ] || $position > $scope[ 'end' ]) {
                 continue;
