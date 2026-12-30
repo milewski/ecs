@@ -151,6 +151,60 @@ final class MultilineNamedArgumentsFixerTest extends FixerTestCase
         $this->assertSame($expected, $this->fix($expected));
     }
 
+    #[DataProvider('providePestMethodBindings')]
+    public function test_pest_chains_use_the_bound_method(string $bindings, bool $resolved, string $receiver = '$this->api()'): void
+    {
+        $header = <<<'PHP'
+        <?php
+        use Milewski\ECS\Tests\Support\ReflectionTestResponse as Response;
+        class ApiTestCase { public function api(): Response {} }
+        trait CallsApi { public function api(): Response {} }
+
+        PHP;
+
+        $input = $header . $bindings . "\n" . <<<PHP
+        test('response', function (): void {
+            {$receiver}->assertOk()->assertJsonPath(
+                'data.status',
+                'ready',
+            );
+        });
+        PHP;
+
+        $expected = $resolved
+            ? str_replace([ "'data.status',", "'ready'," ], [ "path: 'data.status',", "expect: 'ready'," ], $input)
+            : $input;
+
+        $this->assertSame($expected, $this->fix($input));
+        $this->assertSame($expected, $this->fix($expected));
+    }
+
+    public static function providePestMethodBindings(): array
+    {
+        return [
+            'test case' => [ 'uses(ApiTestCase::class);', true ],
+            'trait alone' => [ 'uses(CallsApi::class);', true ],
+            'parenthesized receiver' => [ 'uses(CallsApi::class);', true, '($this /* bound test */)->api()' ],
+            'conditional receiver' => [ 'uses(CallsApi::class);', false, '($other ?? $this)->api()' ],
+            'grouped response' => [ 'uses(CallsApi::class);', true, '(($this->api()))' ],
+            'grouped conditional response' => [ 'uses(CallsApi::class);', false, '(($other ?? $this->api()))' ],
+            'argument to a dynamic call' => [ 'uses(CallsApi::class);', false, '$factory($this)->api()' ],
+            'property is not the helper method' => [ 'uses(CallsApi::class);', false, '$this->api' ],
+            'trait overrides test case' => [ 'class BaseCase { public function api() {} } uses(BaseCase::class, CallsApi::class);', true ],
+            'untyped trait masks test case' => [
+                'trait CustomApi { public function api() {} } uses(ApiTestCase::class, CustomApi::class);',
+                false,
+            ],
+            'conflicting traits' => [
+                'trait OtherApi { public function api(): Response {} } uses(CallsApi::class, OtherApi::class);',
+                false,
+            ],
+            'multiple test cases' => [ 'class OtherCase {} uses(ApiTestCase::class, OtherCase::class);', false ],
+            'unknown binding' => [ 'uses(ApiTestCase::class, MissingTrait::class);', false ],
+            'no binding' => [ '', false ],
+        ];
+    }
+
     #[DataProvider('provideClassStringReceivers')]
     public function test_class_string_receivers_use_only_unambiguous_parameter_names(string $receiver, bool $resolved): void
     {

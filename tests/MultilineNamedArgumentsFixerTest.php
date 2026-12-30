@@ -356,6 +356,53 @@ final class MultilineNamedArgumentsFixerTest extends EcsTestCase
         );
     }
 
+    public function test_multiline_assertions_on_a_pest_api_response_receive_argument_names(): void
+    {
+        $input = <<<'PHP'
+        <?php
+
+        declare(strict_types = 1);
+
+        use Milewski\ECS\Tests\Support\ReflectionPestApi;
+        use Milewski\ECS\Tests\Support\ReflectionPestAssertions;
+        use Milewski\ECS\Tests\Support\ReflectionPestTestCase;
+
+        uses(ReflectionPestTestCase::class, ReflectionPestAssertions::class, ReflectionPestApi::class);
+
+        test('recording links follow call access', function (array $change): void {
+
+            $this
+                ->api(ApiEndpoint::Calls, [ 'call_id' => $this->answered->id ])
+                ->assertOk()
+                ->assertJsonPath(
+                    'data.rows.0.recording_url',
+                    sprintf('https://crm.example.test/?section=calls&call=%s', $this->answered->id),
+                );
+
+            $this->changeAccess($change);
+
+            $this
+                ->api(ApiEndpoint::Calls, [ 'call_id' => $this->answered->id ])
+                ->assertOk()
+                ->assertJsonPath('data.rows.0.call_id', $this->answered->id)
+                ->assertJsonPath('data.rows.0.recording_url', null);
+
+        })->with([
+            'waiting call' => [ [ 'status' => 'waiting' ] ],
+        ]);
+
+        PHP;
+
+        $expected = str_replace(
+            [ "            'data.rows.0.recording_url',", '            sprintf(' ],
+            [ "            path: 'data.rows.0.recording_url',", '            expect: sprintf(' ],
+            $input,
+        );
+
+        $this->assertCodeIsFixedTo($input, $expected);
+        $this->assertCodeIsFixedTo($expected, $expected);
+    }
+
     public function test_magic_methods_functions_traits_top_level_calls_and_complex_arguments_are_resolved(): void
     {
         $fixtureDirectory = __DIR__ . '/Fixtures/MultilineNamedArgumentsFixer';

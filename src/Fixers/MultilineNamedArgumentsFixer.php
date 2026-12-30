@@ -1725,24 +1725,20 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
      */
     private function resolveObjectMethod(Tokens $tokens, int $receiver, int $position, ?int $classIndex, string $method): ?array
     {
-        if ($tokens[ $receiver ]->isGivenKind(T_VARIABLE)
-            && $tokens[ $receiver ]->getContent() === '$this') {
+        if ($classIndex !== null) {
 
-            return $classIndex === null
-                ? $this->resolvePestThisMethod($position, $method)
-                : $this->resolveSourceMethod($classIndex, $method);
+            if ($tokens[ $receiver ]->equals([ T_VARIABLE, '$this' ])) {
+                return $this->resolveSourceMethod($classIndex, $method);
+            }
 
         }
 
-        $className = $this->resolveReceiverClass($tokens, $receiver, $position, $classIndex);
+        $className = $this->resolveReceiverClass($tokens, $receiver, $position, $classIndex, $method);
 
         return $className === null ? null : $this->resolveMethod($className, $method);
     }
 
-    /**
-     * @return list<array{name: string, variadic: bool}>|null
-     */
-    private function resolvePestThisMethod(int $position, string $method): ?array
+    private function resolvePestMethodOwner(int $position, string $method): ?string
     {
         $contextIndex = $this->findNamespaceContext($position);
 
@@ -1750,9 +1746,8 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
             return null;
         }
 
-        $classParameters = null;
-        $traitParameters = null;
-        $classCount = 0;
+        $testCase = null;
+        $trait = null;
 
         foreach ($this->pestThisTypes[ $contextIndex ] ?? [] as $type) {
 
@@ -1762,35 +1757,31 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
                 return null;
             }
 
-            $parameters = $this->resolveMethod($type, $method);
-
             if ($isTrait) {
 
-                if ($parameters === null) {
+                if ($this->resolveMethod($type, $method) === null) {
                     continue;
                 }
 
-                if ($traitParameters !== null) {
+                if ($trait !== null) {
                     return null;
                 }
 
-                $traitParameters = $parameters;
+                $trait = $type;
 
                 continue;
 
             }
 
-            $classCount++;
-
-            if ($classCount > 1) {
+            if ($testCase !== null) {
                 return null;
             }
 
-            $classParameters = $parameters;
+            $testCase = $type;
 
         }
 
-        return $traitParameters ?? $classParameters;
+        return $trait ?? $testCase;
     }
 
     private function isTraitReference(string $type): ?bool
@@ -1817,12 +1808,18 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
         return null;
     }
 
-    private function resolveReceiverClass(Tokens $tokens, int $receiver, int $position, ?int $classIndex): ?string
+    private function resolveReceiverClass(Tokens $tokens, int $receiver, int $position, ?int $classIndex, ?string $method = null): ?string
     {
         if ($tokens[ $receiver ]->isGivenKind(T_VARIABLE)) {
 
             if ($tokens[ $receiver ]->getContent() === '$this') {
-                return $classIndex === null ? null : $this->classes[ $classIndex ][ 'name' ];
+
+                if ($classIndex !== null) {
+                    return $this->classes[ $classIndex ][ 'name' ];
+                }
+
+                return $method === null ? null : $this->resolvePestMethodOwner($position, $method);
+
             }
 
             $staticOperator = $tokens->getPrevMeaningfulToken($receiver);
@@ -1880,11 +1877,15 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
 
         if ($nameIndex === null || $this->isNameToken($tokens[ $nameIndex ]) === false) {
 
-            $innerExpression = $tokens->getPrevMeaningfulToken($receiver);
+            if ($this->isCallArgumentList($tokens, $callParenthesis)) {
+                return null;
+            }
 
-            return $innerExpression === null || $innerExpression <= $callParenthesis
+            $innerExpression = $this->findReceiverExpressionEnd($tokens, $callParenthesis, $receiver);
+
+            return $innerExpression === null
                 ? null
-                : $this->resolveReceiverClass($tokens, $innerExpression, $position, $classIndex);
+                : $this->resolveReceiverClass($tokens, $innerExpression, $position, $classIndex, $method);
 
         }
 
@@ -1931,7 +1932,7 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
             return null;
         }
 
-        $ownerClass = $this->resolveReceiverClass($tokens, $innerReceiver, $position, $classIndex);
+        $ownerClass = $this->resolveReceiverClass($tokens, $innerReceiver, $position, $classIndex, $callable[ 'name' ]);
 
         if ($ownerClass === null) {
             return null;
@@ -2105,9 +2106,9 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
             return [ 'found' => $assignment !== null, 'class' => null ];
         }
 
-        $expressionEnd = $this->findAssignmentExpressionEnd(
+        $expressionEnd = $this->findReceiverExpressionEnd(
             tokens: $tokens,
-            assignmentOperator: $operator,
+            beforeExpression: $operator,
             boundary: $assignment[ 'boundary' ],
         );
 
@@ -2264,19 +2265,23 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
         return null;
     }
 
-    private function findAssignmentExpressionEnd(Tokens $tokens, int $assignmentOperator, int $boundary): ?int
+    private function findReceiverExpressionEnd(Tokens $tokens, int $beforeExpression, int $boundary): ?int
     {
         $end = null;
 
-        for ($index = $assignmentOperator + 1; $index < $boundary; $index++) {
+        for ($index = $beforeExpression + 1; $index < $boundary; $index++) {
 
-            if ($tokens[ $index ]->isWhitespace() || $tokens[ $index ]->isComment()) {
+            if ($tokens[ $index ]->isWhitespace()) {
+                continue;
+            }
+
+            if ($tokens[ $index ]->isComment()) {
                 continue;
             }
 
             $block = Tokens::detectBlockType($tokens[ $index ]);
 
-            if ($block !== null && $block[ 'isStart' ]) {
+            if ($block[ 'isStart' ] ?? false) {
 
                 $blockEnd = $tokens->findBlockEnd($block[ 'type' ], $index);
 
@@ -2284,7 +2289,7 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
                     return null;
                 }
 
-                $end = $end === null && $tokens[ $index ]->getContent() === '('
+                $end = $tokens[ $index ]->isGivenKind(CT::T_CLASS_INSTANTIATION_PARENTHESIS_OPEN)
                     ? $tokens->getPrevMeaningfulToken($blockEnd)
                     : $blockEnd;
 
@@ -2298,7 +2303,7 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
                 break;
             }
 
-            if ($tokens[ $index ]->equalsAny([
+            if (\in_array($tokens[ $index ]->getContent(), [
                 '?',
                 ':',
                 '+',
@@ -2319,7 +2324,7 @@ final class MultilineNamedArgumentsFixer extends AbstractFixer implements Config
                 '??',
                 '&&',
                 '||',
-            ])) {
+            ], true)) {
                 return null;
             }
 
