@@ -63,6 +63,8 @@ Control structure headers, including `if`, `elseif`, and loop conditions, are ex
 
 Pest's `test(...)` and `it(...)` keep the description and closure opening on the same line, regardless of length. Previously expanded calls return to `test('description', function (): void { ... });`, removing `description:` and `closure:` when their order matches the positional parameters. Closure bodies keep their normal formatting. Calls with unpacked arguments, reordered or unknown argument names, or comments between arguments are preserved.
 
+In Pest tests, the fixer follows method return types from the test case and traits declared with `uses(...)`. When `api()` returns Laravel's `TestResponse`, a multiline `assertJsonPath(...)` after `$this->api(...)->assertOk()` receives `path:` and `expect:`. Conflicting bindings leave the arguments positional.
+
 Both rules accept a positive integer `max_line_length` option. To change the wrapping threshold in your `ecs.php` configuration:
 
 ```php
